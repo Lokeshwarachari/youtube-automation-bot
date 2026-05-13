@@ -1,0 +1,246 @@
+{
+  "name": "My workflow",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 10
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        32,
+        64
+      ],
+      "id": "4c2b9e41-85a3-4ed5-8e45-7b226a529edb",
+      "name": "Schedule Trigger"
+    },
+    {
+      "parameters": {
+        "jsCode": "const { execSync, spawn } = require('child_process');\nconst fs = require('fs');\n\nconst scriptText = $('Generate Script').item.json.choices[0].message.content;\nconst base = 'C:/Users/Lokesh';\nconst python = 'C:/Users/Lokesh/AppData/Local/Python/pythoncore-3.14-64/python.exe';\n\nfs.writeFileSync(base + '/script_text.txt', scriptText);\ntry { fs.unlinkSync(base + '/output_audio.wav'); } catch(e) {}\ntry { fs.unlinkSync(base + '/tts_done.txt'); } catch(e) {}\n\nconst ttsScript = `\nfrom kokoro_onnx import Kokoro\nimport soundfile as sf\n\nwith open(\"C:/Users/Lokesh/script_text.txt\", \"r\", encoding=\"utf-8\") as f:\n    text = f.read()\n\nkokoro = Kokoro(\"kokoro-v1.0.int8.onnx\", \"voices-v1.0.bin\")\nsamples, sample_rate = kokoro.create(text, voice=\"am_adam\", speed=0.95, lang=\"en-us\")\nsf.write(\"C:/Users/Lokesh/output_audio.wav\", samples, sample_rate)\n\nwith open(\"C:/Users/Lokesh/tts_done.txt\", \"w\") as f:\n    f.write(\"done\")\n\nprint(\"Audio created successfully!\")\n`;\n\nfs.writeFileSync(base + '/tts_runner.py', ttsScript);\n\nconst child = spawn(python, [base + '/tts_runner.py'], {\n  detached: true,\n  stdio: 'ignore',\n  windowsHide: true\n});\nchild.unref();\n\nlet waited = 0;\nwhile (waited < 600000) {\n  await new Promise(r => setTimeout(r, 5000));\n  waited += 5000;\n  if (fs.existsSync(base + '/tts_done.txt')) break;\n}\n\nif (!fs.existsSync(base + '/output_audio.wav')) {\n  throw new Error('TTS failed — output_audio.wav not found after ' + (waited/1000) + 's.');\n}\n\nconst wavSize = fs.statSync(base + '/output_audio.wav').size;\nif (wavSize < 10000) {\n  throw new Error('TTS produced empty/corrupt audio (' + wavSize + ' bytes).');\n}\n\nreturn [{ json: { tts_status: 'done', waited_ms: waited, wav_size_bytes: wavSize } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        640,
+        64
+      ],
+      "id": "0dc4668f-21f5-49c6-afe4-0086e6d28351",
+      "name": "Code in JavaScript"
+    },
+    {
+      "parameters": {
+        "jsCode": "const { execSync } = require('child_process');\nconst fs = require('fs');\n\nconst topic = $('Generate Script').item.json.topic || 'motivation';\nconst formatUsed = $('Generate Script').item.json.format_used || 'UNKNOWN';\nconst pexelsKeywords = $('Generate Script').item.json.pexels_keywords || [\n  'lone runner', 'dark road night', 'empty gym shadows',\n  'storm clouds dramatic', 'mountain fog', 'athlete training'\n];\nconst pexelsKey = 'YOUR_PEXELS_API_KEY_HERE';\nconst groqKey = 'YOUR_GROQ_API_KEY_HERE';\n\nconst TOTAL_CLIPS = 12;\nconst MIN_CLIP_SECONDS = 8;\n\nfor (let i = 1; i <= 15; i++) {\n  try { fs.unlinkSync('C:/Users/Lokesh/clip' + i + '.mp4'); } catch(e) {}\n  try { fs.unlinkSync('C:/Users/Lokesh/clip' + i + '_trim.mp4'); } catch(e) {}\n}\n\nconst scriptText = $('Generate Script').item.json.choices[0].message.content;\nconst words = scriptText.split(' ');\nconst wordsPerSegment = Math.ceil(words.length / TOTAL_CLIPS);\nconst segments = [];\nfor (let i = 0; i < TOTAL_CLIPS; i++) {\n  const chunk = words.slice(i * wordsPerSegment, (i + 1) * wordsPerSegment).join(' ').trim();\n  if (chunk.length > 0) segments.push(chunk);\n}\n\n// Build keyword sets from pexels_keywords — cycle through them for all 12 clips\nconst darkFallbacks = [\n  'lone runner', 'dark road night', 'empty gym shadows', 'storm clouds dramatic',\n  'mountain fog', 'athlete struggle', 'city lights rain', 'shadow figure walking',\n  'sunrise athlete', 'fighter training', 'dark corridor', 'empty road night'\n];\n\nconst keywordSets = segments.map((_, i) => {\n  const primary = pexelsKeywords[i % pexelsKeywords.length];\n  const secondary = pexelsKeywords[(i + 1) % pexelsKeywords.length];\n  const fallback = darkFallbacks[i % darkFallbacks.length];\n  return [primary, secondary, fallback];\n});\n\nconst usedVideoIds = new Set();\nconst results = [];\nlet clipNum = 1;\n\nfor (let k = 0; k < segments.length && clipNum <= TOTAL_CLIPS; k++) {\n  const kwSet = keywordSets[k];\n  const allKeywordsToTry = [...new Set([...kwSet, ...darkFallbacks.slice(0, 3)])];\n\n  let downloaded = false;\n\n  for (const keyword of allKeywordsToTry) {\n    if (downloaded) break;\n\n    let searchResult;\n    try {\n      searchResult = execSync(\n        'curl -s -H \"Authorization: ' + pexelsKey + '\" \"https://api.pexels.com/videos/search?query=' +\n        encodeURIComponent(keyword) + '&per_page=20&orientation=portrait\"',\n        { timeout: 20000 }\n      ).toString();\n    } catch(e) { continue; }\n\n    let data;\n    try { data = JSON.parse(searchResult); } catch(e) { continue; }\n    const videos = data.videos || [];\n\n    const sorted = [...videos].sort((a, b) => (b.duration || 0) - (a.duration || 0));\n\n    for (const video of sorted) {\n      const videoId = video.id;\n      if (usedVideoIds.has(videoId)) continue;\n\n      const videoDuration = video.duration || 0;\n      if (videoDuration < MIN_CLIP_SECONDS) continue;\n\n      const files = video.video_files || [];\n      let picked = files.find(f => f.height > f.width && f.quality === 'hd')\n                   || files.find(f => f.height > f.width && f.quality === 'sd')\n                   || files.find(f => f.height > f.width);\n      if (!picked) continue;\n\n      const dest = 'C:/Users/Lokesh/clip' + clipNum + '.mp4';\n      try {\n        execSync('curl -L --max-time 60 -o \"' + dest + '\" \"' + picked.link + '\"', { timeout: 70000 });\n        const size = fs.existsSync(dest) ? fs.statSync(dest).size : 0;\n        if (size < 100000) {\n          try { fs.unlinkSync(dest); } catch(e) {}\n          continue;\n        }\n        usedVideoIds.add(videoId);\n        results.push({\n          clip: 'clip' + clipNum + '.mp4',\n          keyword,\n          pexels_id: videoId,\n          pexels_duration: videoDuration,\n          status: 'downloaded',\n          size_kb: Math.round(size / 1024)\n        });\n        clipNum++;\n        downloaded = true;\n        break;\n      } catch(e) {\n        try { fs.unlinkSync(dest); } catch(e2) {}\n        continue;\n      }\n    }\n  }\n\n  if (!downloaded) {\n    results.push({ clip: 'none', keywords_tried: allKeywordsToTry, status: 'no suitable clip found' });\n  }\n}\n\nreturn [{\n  json: {\n    clips: results,\n    keyword_sets: keywordSets,\n    total_clips: clipNum - 1,\n    topic,\n    format_used: formatUsed,\n    download_status: 'done'\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        848,
+        64
+      ],
+      "id": "fe9ca819-a97b-41cc-b2c6-872434548bb0",
+      "name": "Code in JavaScript1"
+    },
+    {
+      "parameters": {
+        "jsCode": "const { execSync, spawn } = require('child_process');\nconst fs = require('fs');\nconst base = 'C:/Users/Lokesh';\nconst out = 'C:/Users/Lokesh/.n8n-files';\nconst ffprobe = '\"C:/Users/Lokesh/AppData/Local/Microsoft/WinGet/Packages/Gyan.FFmpeg.Essentials_Microsoft.Winget.Source_8wekyb3d8bbwe/ffmpeg-8.1-essentials_build/bin/ffprobe.exe\"';\nconst ffmpegPath = 'C:/Users/Lokesh/AppData/Local/Microsoft/WinGet/Packages/Gyan.FFmpeg.Essentials_Microsoft.Winget.Source_8wekyb3d8bbwe/ffmpeg-8.1-essentials_build/bin/ffmpeg.exe';\n\ntry { fs.unlinkSync(out + '/output_video.mp4'); } catch(e) {}\ntry { fs.unlinkSync(out + '/output_video_overlaid.mp4'); } catch(e) {}\nfor (let i = 1; i <= 15; i++) {\n  try { fs.unlinkSync(base + '/clip' + i + '_trim.mp4'); } catch(e) {}\n}\n\nif (!fs.existsSync(base + '/output_audio.wav')) {\n  throw new Error('output_audio.wav not found! TTS may have failed.');\n}\n\nlet audioDuration = 65;\ntry {\n  audioDuration = parseFloat(execSync(\n    ffprobe + ' -v quiet -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 \"' + base + '/output_audio.wav\"',\n    { timeout: 15000, windowsHide: true }\n  ).toString().trim()) || 65;\n} catch(e) { audioDuration = 65; }\n\nlet actualClips = 0;\nfor (let i = 1; i <= 15; i++) {\n  if (fs.existsSync(base + '/clip' + i + '.mp4')) actualClips = i;\n}\n\nconst topic = $('Generate Script').item.json.topic || 'INNER FIRE';\nconst scriptText = $('Generate Script').item.json.choices[0].message.content || '';\n\nconst totalAudioDuration = audioDuration;\nconst minVideoDuration = 60;\nconst effectiveDuration = Math.max(totalAudioDuration, minVideoDuration);\nconst clipDuration = Math.ceil(effectiveDuration / actualClips);\nconst totalDuration = Math.ceil(effectiveDuration) + 5;\nconst ctaStart = totalDuration - 4;\n\nconst overlaySpacing = Math.floor(audioDuration / 7);\nlet suspenseOverlays = [];\n\n// Groq — generate 6 motivational punch overlays\ntry {\n  const overlayBody = JSON.stringify({\n    model: \"llama-3.3-70b-versatile\",\n    messages: [\n      {\n        role: \"system\",\n        content: \"You generate text overlays for motivational YouTube Shorts. Return ONLY a raw JSON object — no explanation, no markdown, no backticks.\"\n      },\n      {\n        role: \"user\",\n        content: `Script:\n\"${scriptText}\"\n\nGenerate exactly 6 motivational punch overlay phrases. Each max 5 words, ALL CAPS, punchy, creates urgency and fire. Examples: \"STOP MAKING EXCUSES.\", \"THE CLOCK IS TICKING.\", \"YOU ALREADY KNOW.\", \"NO ONE IS COMING.\", \"GET UP NOW.\", \"THIS IS YOUR MOMENT.\"\n\nSpace them across ${Math.round(audioDuration)} seconds starting at second 1.\n\nReturn ONLY this exact JSON format:\n{\n  \"overlays\": [\n    {\"text\": \"PHRASE ONE.\", \"t\": 1},\n    {\"text\": \"PHRASE TWO.\", \"t\": ${overlaySpacing}},\n    {\"text\": \"PHRASE THREE.\", \"t\": ${overlaySpacing * 2}},\n    {\"text\": \"PHRASE FOUR.\", \"t\": ${overlaySpacing * 3}},\n    {\"text\": \"PHRASE FIVE.\", \"t\": ${overlaySpacing * 4}},\n    {\"text\": \"PHRASE SIX.\", \"t\": ${overlaySpacing * 5}}\n  ]\n}`\n      }\n    ]\n  });\n\n  const overlayPromptFile = base + '/motivation/temp/overlay_prompt.json';\n  fs.writeFileSync(overlayPromptFile, overlayBody);\n\n  const overlayResult = execSync(\n    'curl -s -X POST https://api.groq.com/openai/v1/chat/completions -H \"Authorization: Bearer YOUR_GROQ_API_KEY_HERE\" -H \"Content-Type: application/json\" -d @\"' + overlayPromptFile + '\"',\n    { timeout: 30000 }\n  ).toString();\n\n  const overlayData = JSON.parse(overlayResult);\n  let overlayRaw = overlayData.choices[0].message.content.trim();\n  overlayRaw = overlayRaw.replace(/```json/g, '').replace(/```/g, '').trim();\n  const parsed = JSON.parse(overlayRaw);\n  suspenseOverlays = parsed.overlays || [];\n} catch(e) {\n  suspenseOverlays = [\n    { text: 'STOP MAKING EXCUSES.', t: 1 },\n    { text: 'THE CLOCK IS TICKING.', t: overlaySpacing },\n    { text: 'YOU ALREADY KNOW.', t: overlaySpacing * 2 },\n    { text: 'NO ONE IS COMING.', t: overlaySpacing * 3 },\n    { text: 'GET UP NOW.', t: overlaySpacing * 4 },\n    { text: 'THIS IS YOUR MOMENT.', t: overlaySpacing * 5 },\n  ];\n}\n\nfs.writeFileSync(base + '/motivation/temp/suspense_overlays.json', JSON.stringify({ overlays: suspenseOverlays }));\n\nlet imagetimings = [];\ntry {\n  imagetimings = JSON.parse(fs.readFileSync(base + '/motivation/temp/image_timings.json', 'utf8'));\n} catch(e) {}\n\nconst fullScript = `\nimport subprocess, os, json\nbase = r\"C:/Users/Lokesh\"\nout = r\"C:/Users/Lokesh/.n8n-files\"\nffmpeg = r\"${ffmpegPath}\"\nffprobe_bin = r\"${ffmpegPath.replace('ffmpeg.exe', 'ffprobe.exe')}\"\nos.makedirs(out, exist_ok=True)\n\nclip_duration = ${clipDuration}\nactual_clips = ${actualClips}\ntotal_duration = ${totalDuration}\ncta_start = ${ctaStart}\n\ntry:\n    overlay_data = json.loads(open(base + \"/motivation/temp/suspense_overlays.json\").read())\n    overlays = overlay_data.get(\"overlays\", [])\nexcept:\n    overlays = []\n\ntrimmed = []\nfor i in range(1, actual_clips + 1):\n    src = base + f\"/clip{i}.mp4\"\n    dst = base + f\"/clip{i}_trim.mp4\"\n    if not os.path.exists(src):\n        continue\n    probe = subprocess.run([ffprobe_bin, \"-v\", \"quiet\", \"-show_entries\", \"format=duration\", \"-of\", \"default=noprint_wrappers=1:nokey=1\", src], capture_output=True, text=True, creationflags=0x08000000)\n    try:\n        src_duration = float(probe.stdout.strip())\n    except:\n        src_duration = 999\n\n    zoom_vf = (\n        f\"scale=1200:2133:force_original_aspect_ratio=increase,\"\n        f\"crop=w=1080:h=1920:\"\n        f\"x=(1200-1080)*t/{clip_duration}:\"\n        f\"y=(2133-1920)/2,\"\n        f\"setsar=1,fps=30\"\n    )\n\n    if src_duration < clip_duration:\n        subprocess.run([ffmpeg, \"-y\", \"-stream_loop\", \"-1\", \"-i\", src, \"-t\", str(clip_duration), \"-vf\", zoom_vf, \"-c:v\", \"libx264\", \"-preset\", \"ultrafast\", \"-crf\", \"26\", \"-video_track_timescale\", \"30000\", \"-an\", dst], capture_output=True, creationflags=0x08000000)\n    else:\n        subprocess.run([ffmpeg, \"-y\", \"-i\", src, \"-t\", str(clip_duration), \"-vf\", zoom_vf, \"-c:v\", \"libx264\", \"-preset\", \"ultrafast\", \"-crf\", \"26\", \"-video_track_timescale\", \"30000\", \"-an\", dst], capture_output=True, creationflags=0x08000000)\n    if os.path.exists(dst) and os.path.getsize(dst) > 10000:\n        trimmed.append(dst)\n\nn = len(trimmed)\nif n == 0:\n    print(\"ERROR: No clips!\")\n    exit(1)\n\n# Warm color grade for motivation — slightly brighter, more contrast, golden tone\ngrade = \"eq=brightness=0.02:contrast=1.35:saturation=0.8,curves=red='0/0 0.5/0.58 1/1':blue='0/0 0.5/0.45 1/0.9',vignette=PI/4\"\n\ninputs = []\nfor t in trimmed:\n    inputs += [\"-i\", t]\ninputs += [\"-i\", base + \"/output_audio.wav\"]\ninputs += [\"-i\", base + \"/bg_music.mp3\"]\naudio_idx = n\nmusic_idx = n + 1\n\nfilter_parts = []\nfor i in range(n):\n    filter_parts.append(f\"[{i}:v]{grade}[v{i}]\")\n\nif n == 1:\n    filter_parts.append(\"[v0]copy[vbase]\")\nelse:\n    concat_inputs = \"\".join([f\"[v{i}]\" for i in range(n)])\n    filter_parts.append(f\"{concat_inputs}concat=n={n}:v=1:a=0[vbase]\")\n\nsuspense_filters = []\nfor ov in overlays:\n    t = ov[\"t\"]\n    raw_text = ov[\"text\"]\n    esc = raw_text.replace(\"'\", \"\\\\\\\\'\").replace(\":\", \"\\\\:\").replace(\"[\", \"\\\\[\").replace(\"]\", \"\\\\]\")\n    dur = 1.5\n    suspense_filters.append(\n        f\"drawtext=text='{esc}'\"\n        f\":fontfile='C\\\\\\\\:/Windows/Fonts/impact.ttf'\"\n        f\":fontsize=68:fontcolor=0x00D7FF:borderw=6:bordercolor=black\"\n        f\":x=(w-text_w)/2:y=h*0.38\"\n        f\":enable='between(t,{t},{t+dur})'\"\n    )\n\nsuspense_str = \",\".join(suspense_filters)\nif suspense_str:\n    suspense_str = suspense_str + \",\"\n\nall_filters = (\n    suspense_str +\n    f\"drawbox=x=0:y=ih*0.43:w=iw:h=ih*0.18:color=black@0.75:t=fill:enable='between(t,{cta_start},{total_duration})',\"\n    f\"drawtext=text='Follow for more motivation':fontfile='C\\\\\\\\:/Windows/Fonts/arialbd.ttf':fontsize=40:fontcolor=white:borderw=3:bordercolor=black:x=(w-text_w)/2:y=h*0.46:enable='between(t,{cta_start},{total_duration})',\"\n    f\"drawtext=text='INNER FIRE':fontfile='C\\\\\\\\:/Windows/Fonts/impact.ttf':fontsize=72:fontcolor=0x00D7FF:borderw=6:bordercolor=black:x=(w-text_w)/2:y=h*0.53:enable='between(t,{cta_start},{total_duration})'\"\n)\n\nfilter_parts.append(f\"[vbase]{all_filters}[vfinal]\")\n\nfilter_parts.append(f\"[{audio_idx}:a]apad=pad_dur={total_duration}[narration_padded]\")\nfilter_parts.append(f\"[{music_idx}:a]aloop=loop=-1:size=2000000000[music_looped]\")\nfilter_parts.append(f\"[music_looped]atrim=duration={total_duration}[music_trimmed]\")\nfilter_parts.append(f\"[narration_padded][music_trimmed]amix=inputs=2:weights=1 0.15:duration=longest[aout]\")\n\nfilter_complex = \";\".join(filter_parts)\n\ncmd = [ffmpeg, \"-y\"] + inputs + [\"-filter_complex\", filter_complex, \"-map\", \"[vfinal]\", \"-map\", \"[aout]\", \"-c:v\", \"libx264\", \"-preset\", \"ultrafast\", \"-crf\", \"20\", \"-pix_fmt\", \"yuv420p\", \"-c:a\", \"aac\", \"-b:a\", \"192k\", \"-t\", str(total_duration), out + \"/output_video.mp4\"]\nresult = subprocess.run(cmd, capture_output=True, text=True, creationflags=0x08000000)\nprint(\"Base stitch return code:\", result.returncode)\nif result.returncode != 0:\n    print(\"STDERR:\", result.stderr[-1000:])\n\ntry:\n    timings = json.loads(open(base + \"/motivation/temp/image_timings.json\").read())\nexcept:\n    timings = []\n\ncurrent_input = out + \"/output_video.mp4\"\n\nfor idx, timing in enumerate(timings):\n    overlay_file = timing.get(\"overlay\", \"\")\n    start_t = timing.get(\"start\", 10 + idx * 12)\n    dur = timing.get(\"duration\", 4)\n    if not overlay_file or not os.path.exists(overlay_file):\n        continue\n    temp_out = out + f\"/output_video_img{idx}.mp4\"\n    cmd2 = [\n        ffmpeg, \"-y\",\n        \"-i\", current_input,\n        \"-i\", overlay_file,\n        \"-filter_complex\",\n        f\"[1:v]scale=1000:-2[img];\"\n        f\"[0:v][img]overlay=(W-w)/2:(H-h)/2:enable='between(t,{start_t},{start_t+dur})'[vout]\",\n        \"-map\", \"[vout]\",\n        \"-map\", \"0:a\",\n        \"-c:v\", \"libx264\", \"-preset\", \"ultrafast\", \"-crf\", \"20\",\n        \"-c:a\", \"copy\",\n        \"-t\", str(total_duration),\n        temp_out\n    ]\n    r2 = subprocess.run(cmd2, capture_output=True, text=True, creationflags=0x08000000)\n    if r2.returncode == 0 and os.path.exists(temp_out) and os.path.getsize(temp_out) > 100000:\n        current_input = temp_out\n\nimport shutil\nshutil.copy(current_input, out + \"/output_video_overlaid.mp4\")\nprint(\"Final overlaid video saved.\")\n\nwith open(base + \"/ffmpeg_done.txt\", \"w\") as f:\n    f.write(\"done\")\nprint(\"ALL DONE\")\n`;\n\ntry { fs.unlinkSync(base + '/ffmpeg_done.txt'); } catch(e) {}\nfs.writeFileSync(base + '/ffmpeg_runner.py', fullScript);\n\nconst child = spawn(\n  'C:/Users/Lokesh/AppData/Local/Python/pythoncore-3.14-64/python.exe',\n  [base + '/ffmpeg_runner.py'],\n  { detached: true, stdio: 'ignore', windowsHide: true }\n);\nchild.unref();\n\nlet waited = 0;\nwhile (waited < 300000) {\n  await new Promise(r => setTimeout(r, 5000));\n  waited += 5000;\n  if (fs.existsSync(base + '/ffmpeg_done.txt')) break;\n}\n\nreturn [{ json: { ffmpeg_status: 'done', waited_ms: waited, actual_clips: actualClips, clip_duration: clipDuration, total_duration: totalDuration, suspense_overlays: suspenseOverlays } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1040,
+        64
+      ],
+      "id": "2a824cf6-5db4-4cfb-853b-9fd85c0f46fd",
+      "name": "Code in JavaScript2"
+    },
+    {
+      "parameters": {
+        "resource": "video",
+        "operation": "upload",
+        "title": "={{ $('Generate Script').item.json.topic }} | DARK MYSTERIES",
+        "regionCode": "IN",
+        "categoryId": "24",
+        "options": {
+          "description": "={{ $('Generate Script').item.json.topic }} - A dark mystery short. Follow for more. #darkymysteries #truecrime #mystery #shorts",
+          "privacyStatus": "private"
+        }
+      },
+      "type": "n8n-nodes-base.youTube",
+      "typeVersion": 1,
+      "position": [
+        1632,
+        64
+      ],
+      "id": "717cd6c7-6cad-4bda-a754-b6742177879a",
+      "name": "Upload a video",
+      "credentials": {
+        "youTubeOAuth2Api": {
+          "id": "H9qdnJTGTSKwzXC9",
+          "name": "YouTube account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "fileSelector": "C:\\Users\\Lokesh\\.n8n-files\\output_final.mp4",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1.1,
+      "position": [
+        1424,
+        64
+      ],
+      "id": "17f218e1-a01f-410c-a5f0-0fef7bc942af",
+      "name": "Read/Write Files from Disk"
+    },
+    {
+      "parameters": {
+        "jsCode": "const { execSync } = require('child_process');\nconst fs = require('fs');\nconst base = 'C:/Users/Lokesh';\nconst out = 'C:/Users/Lokesh/.n8n-files';\nconst python = 'C:/Users/Lokesh/AppData/Local/Python/pythoncore-3.14-64/python.exe';\n\ntry { fs.unlinkSync(out + '/output_final.mp4'); } catch(e) {}\ntry { fs.unlinkSync(base + '/captions.ass'); } catch(e) {}\ntry { fs.unlinkSync(base + '/word_timings.json'); } catch(e) {}\n\nexecSync('\"' + python + '\" \"' + base + '/whisper_sync.py\"', { timeout: 300000, windowsHide: true });\n\nconst wordTimings = JSON.parse(fs.readFileSync(base + '/word_timings.json', 'utf8'));\nconst hookOffset = 0.0;\n\nconst overlaidPath = out + '/output_video_overlaid.mp4';\nconst basePath = out + '/output_video.mp4';\nlet inputVideo = basePath;\n\nlet waitedForOverlay = 0;\nwhile (waitedForOverlay < 30000) {\n  if (fs.existsSync(overlaidPath)) {\n    const size = fs.statSync(overlaidPath).size;\n    if (size > 1000000) {\n      inputVideo = overlaidPath;\n      break;\n    }\n  }\n  await new Promise(r => setTimeout(r, 2000));\n  waitedForOverlay += 2000;\n}\n\nconst assHeader = `[Script Info]\nScriptType: v4.00+\nPlayResX: 1080\nPlayResY: 1920\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Arial,72,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,6,0,2,10,10,200,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n`;\n\nfunction toAssTime(seconds) {\n  const h = Math.floor(seconds / 3600);\n  const m = Math.floor((seconds % 3600) / 60);\n  const s = Math.floor(seconds % 60);\n  const cs = Math.floor((seconds % 1) * 100);\n  return `${h}:${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}.${String(cs).padStart(2,'0')}`;\n}\n\nconst CHUNK_SIZE = 3;\nconst events = [];\n\nfor (let i = 0; i < wordTimings.length; i += CHUNK_SIZE) {\n  const group = wordTimings.slice(i, i + CHUNK_SIZE);\n  const end = group[group.length - 1].end + hookOffset;\n\n  for (let j = 0; j < group.length; j++) {\n    const wordStart = group[j].start + hookOffset;\n    const wordEnd = (j + 1 < group.length) ? group[j + 1].start + hookOffset : end;\n\n    const textParts = group.map((w, wi) => {\n      const word = w.word.replace(/[\\\\'\"{}|<>]/g, '').trim();\n      if (wi === j) {\n        return '{\\\\c&H0000D7FF&}' + word + '{\\\\c&H00FFFFFF&}';\n      }\n      return word;\n    });\n\n    const lineText = textParts.join(' ');\n    events.push(`Dialogue: 0,${toAssTime(wordStart)},${toAssTime(wordEnd)},Default,,0,0,0,,{\\\\an2}${lineText}`);\n  }\n}\n\nconst assContent = assHeader + events.join('\\n');\nconst assPath = base + '/captions.ass';\nfs.writeFileSync(assPath, assContent);\n\nconst ffmpegPath = 'C:/Users/Lokesh/AppData/Local/Microsoft/WinGet/Packages/Gyan.FFmpeg.Essentials_Microsoft.Winget.Source_8wekyb3d8bbwe/ffmpeg-8.1-essentials_build/bin/ffmpeg.exe';\n\nconst pyScript = [\n  'import subprocess',\n  `ffmpeg = r\"${ffmpegPath}\"`,\n  `input_video = r\"${inputVideo}\"`,\n  `ass_file = r\"${assPath.replace(/\\//g, '/')}\"`,\n  `output = r\"${out}/output_final.mp4\"`,\n  'cmd = [ffmpeg, \"-y\", \"-i\", input_video, \"-vf\", \"ass=\" + ass_file, \"-c:v\", \"libx264\", \"-preset\", \"fast\", \"-crf\", \"18\", \"-c:a\", \"copy\", output]',\n  'result = subprocess.run(cmd, capture_output=True, text=True, creationflags=0x08000000)',\n  'print(\"Return code:\", result.returncode)',\n  'print(\"Input used:\", input_video)',\n  'print(\"STDERR:\", result.stderr[-500:] if result.stderr else \"\")'\n].join('\\n');\n\nfs.writeFileSync(base + '/caption_runner.py', pyScript);\n\nconst result = execSync('\"' + python + '\" \"' + base + '/caption_runner.py\"', { timeout: 300000, windowsHide: true });\n\nreturn [{ json: { caption_status: 'done', output: result.toString(), input_used: inputVideo, waited_for_overlay_ms: waitedForOverlay } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1232,
+        64
+      ],
+      "id": "7a7fbdd2-6577-4f44-a597-c87d002a12b0",
+      "name": "Code in JavaScript3"
+    },
+    {
+      "parameters": {
+        "jsCode": "const { execSync } = require('child_process');\nconst fs = require('fs');\n\nconst python = 'C:/Users/Lokesh/AppData/Local/Python/pythoncore-3.14-64/python.exe';\nconst groqKey = 'YOUR_GROQ_API_KEY_HERE';\nconst usedTopicsFile = 'C:/Users/Lokesh/motivation/logs/used_topics.txt';\n\nfs.mkdirSync('C:/Users/Lokesh/motivation/logs', { recursive: true });\nfs.mkdirSync('C:/Users/Lokesh/motivation/temp', { recursive: true });\n\nlet usedTopics = [];\ntry {\n  const content = fs.readFileSync(usedTopicsFile, 'utf8');\n  usedTopics = content.split('\\n').map(t => t.trim()).filter(t => t.length > 0);\n} catch(e) {}\n\nconst usedList = usedTopics.length > 0\n  ? 'Topics already used — NEVER pick these again: ' + usedTopics.join(', ') + '.'\n  : '';\n\nconst themes = ['DISCIPLINE', 'FAILURE', 'PURPOSE', 'MINDSET', 'SUCCESS'];\nconst theme = themes[Math.floor(Math.random() * themes.length)];\n\nconst formats = [\n  {\n    name: 'COLD_TRUTH',\n    instruction: `Open with one brutal uncomfortable truth that most people refuse to accept. \n    No warmup. No intro. The very first word starts the attack. \n    Build by layering more truths on top of it — each one harder to hear than the last. \n    End with one line that reframes everything and makes the viewer feel like they just woke up.`\n  },\n  {\n    name: 'YOU_ARE_LYING',\n    instruction: `Open by calling the viewer out directly — expose the lie they tell themselves every day. \n    Second person throughout — \"you\", \"your\", \"you've been\". \n    Make them uncomfortable. Make them feel seen and ashamed at the same time. \n    End with a challenge — something specific they must do TODAY, not someday.`\n  },\n  {\n    name: 'THE_COST',\n    instruction: `Open with what it actually costs to stay where you are — not money, but life. \n    Lay out everything they are losing by staying comfortable — time, identity, potential. \n    Make inaction feel more painful than action. \n    End with the one decision that changes everything.`\n  },\n  {\n    name: 'REVERSE_STORY',\n    instruction: `Open at the END of the story — the result, the transformation, the victory. \n    Then rewind — show what it actually took to get there. \n    The pain. The silence. The days nobody clapped. \n    End back at the opening image — but now it means something completely different.`\n  },\n  {\n    name: 'CLOCK_IS_TICKING',\n    instruction: `Open with time — how much of it is already gone, how little is left. \n    Create urgency without being cheap about it. \n    Every sentence should make the viewer feel the weight of another day passing. \n    End with one action — not inspiration, but a command.`\n  }\n];\n\nconst chosenFormat = formats[Math.floor(Math.random() * formats.length)];\n\nconst prompt = `You are the best motivational short-form video scriptwriter in the world. \nYour style is raw, direct, and deeply human — like David Goggins meets Marcus Aurelius. \nNo fake positivity. No empty phrases. Every sentence must earn its place or it gets cut.\n\n${usedList}\n\nTODAY'S THEME: ${theme}\nTODAY'S FORMAT: ${chosenFormat.name}\n${chosenFormat.instruction}\n\nWrite a YouTube Shorts motivational narration script.\n\nSTRICT RULES:\n- MINIMUM 200 words, MAXIMUM 220 words — count carefully\n- The very FIRST sentence is the hook — it must be so specific, so raw, so uncomfortable that the viewer physically cannot scroll away\n- FORBIDDEN opening words: \"In a world\", \"Every day\", \"Most people\", \"Did you know\", \"Today\", \"Welcome\", \"Listen up\", \"Hey\", \"Imagine\"\n- The hook must name a feeling, a moment, or a truth — NOT a vague concept\n- Bad hook: \"Discipline is the key to success.\"\n- Good hook: \"You already know what you need to do. You just keep pretending you don't.\"\n- Good hook: \"Every time you hit snooze, you're voting for the life you claim to hate.\"\n- Good hook: \"The version of you that gave up is still alive. And it's winning.\"\n- Use SHORT sentences as punches. Use LONGER sentences to build weight and pressure.\n- Vary rhythm deliberately — 3 word sentences next to 18 word sentences\n- Build a PRESSURE LOOP — raise the tension every 3-4 sentences, never let it drop\n- NO clichés: no \"believe in yourself\", \"you got this\", \"chase your dreams\", \"hustle harder\"\n- The ending line must be a command or a truth so heavy it echoes — not a question, not a platitude\n- Write ONLY the spoken narration — no labels, no stage directions, no brackets, no title\n\nAlso output these fields after the script:\nTITLE: YouTube Short title under 55 chars with 1 emoji, punchy and specific to this script\nPEXELS_KEYWORDS: exactly 6 keywords for dark cinematic stock footage — use: lone runner, dark road night, empty gym shadows, storm clouds dramatic, mountain fog, athlete struggle, city lights rain, shadow figure walking, sunrise athlete, fighter training\n\nRandom seed: ${Date.now()}`;\n\nconst promptFile = 'C:/Users/Lokesh/motivation/temp/groq_prompt.txt';\nconst scriptFile = 'C:/Users/Lokesh/motivation/temp/groq_runner.py';\nconst outputFile = 'C:/Users/Lokesh/motivation/temp/groq_output.txt';\n\nfs.writeFileSync(promptFile, prompt, 'utf8');\n\nconst pyScript = `\nimport http.client, ssl, json, urllib.parse\n\nwith open(r\"C:\\\\Users\\\\Lokesh\\\\motivation\\\\temp\\\\groq_prompt.txt\", \"r\", encoding=\"utf-8\") as f:\n    prompt = f.read()\n\npayload = json.dumps({\n    \"model\": \"llama-3.3-70b-versatile\",\n    \"max_tokens\": 2000,\n    \"messages\": [{\"role\": \"user\", \"content\": prompt}]\n})\n\nctx = ssl.create_default_context()\nconn = http.client.HTTPSConnection(\"api.groq.com\", timeout=60, context=ctx)\nconn.request(\"POST\", \"/openai/v1/chat/completions\", payload, {\n    \"Authorization\": \"Bearer ${groqKey}\",\n    \"Content-Type\": \"application/json\"\n})\nres = conn.getresponse()\nresult = json.loads(res.read().decode(\"utf-8\"))\nconn.close()\n\ntext = result[\"choices\"][0][\"message\"][\"content\"].strip()\nwith open(r\"C:\\\\Users\\\\Lokesh\\\\motivation\\\\temp\\\\groq_output.txt\", \"w\", encoding=\"utf-8\") as f:\n    f.write(text)\nprint(\"OK\")\n`;\n\nfs.writeFileSync(scriptFile, pyScript, 'utf8');\nexecSync('\"' + python + '\" \"' + scriptFile + '\"', { timeout: 60000, windowsHide: true });\n\nconst rawText = fs.readFileSync(outputFile, 'utf8').trim();\n\n// Parse script and fields\nlet scriptText = rawText;\nlet title = '';\nlet pexelsKeywords = [];\n\nconst titleMatch = rawText.match(/TITLE:\\s*(.+)/);\nconst keywordsMatch = rawText.match(/PEXELS_KEYWORDS:\\s*(.+)/);\n\nif (titleMatch) {\n  title = titleMatch[1].trim();\n  scriptText = scriptText.replace(/TITLE:\\s*.+/, '').trim();\n}\n\nif (keywordsMatch) {\n  pexelsKeywords = keywordsMatch[1].split(',').map(k => k.trim()).filter(k => k.length > 0);\n  scriptText = scriptText.replace(/PEXELS_KEYWORDS:\\s*.+/, '').trim();\n}\n\n// Fallback title\nif (!title) title = theme + ' — Daily Dose of Motivation 🔥';\n\n// Fallback keywords\nif (pexelsKeywords.length === 0) {\n  pexelsKeywords = ['lone runner', 'dark road night', 'empty gym', 'storm clouds', 'mountain fog', 'athlete training'];\n}\n\nconst wordCount = scriptText.split(/\\s+/).filter(w => w.length > 0).length;\n\n// Save script for TTS\nfs.writeFileSync('C:/Users/Lokesh/script_text.txt', scriptText, 'utf8');\n\n// Track used topics\nfs.appendFileSync(usedTopicsFile, title + '\\n', 'utf8');\n\nreturn [{\n  json: {\n    choices: [{ message: { content: scriptText } }],\n    topic: title,\n    title: title,\n    theme: theme,\n    format_used: chosenFormat.name,\n    pexels_keywords: pexelsKeywords,\n    word_count: wordCount,\n    total_topics_used: usedTopics.length + 1\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        64
+      ],
+      "id": "32355126-7367-4ec7-954b-7b929beba795",
+      "name": "Generate Script"
+    },
+    {
+      "parameters": {
+        "jsCode": "const fs = require('fs');\nconst { execSync } = require('child_process');\n\nconst base = 'C:/Users/Lokesh';\nconst pexelsKey = 'YOUR_PEXELS_API_KEY_HERE';\nconst ffmpegPath = 'C:/Users/Lokesh/AppData/Local/Microsoft/WinGet/Packages/Gyan.FFmpeg.Essentials_Microsoft.Winget.Source_8wekyb3d8bbwe/ffmpeg-8.1-essentials_build/bin/ffmpeg.exe';\nconst imagesDir = base + '/motivation/real_images';\n\n// Clean and recreate images folder\nif (fs.existsSync(imagesDir)) {\n  for (const f of fs.readdirSync(imagesDir)) {\n    try { fs.unlinkSync(imagesDir + '/' + f); } catch(e) {}\n  }\n} else {\n  fs.mkdirSync(imagesDir, { recursive: true });\n}\n\n// Get keywords from Generate Script\nconst pexelsKeywords = $('Generate Script').item.json.pexels_keywords || [\n  'lone runner', 'dark road night', 'empty gym shadows',\n  'storm clouds dramatic', 'mountain fog', 'athlete training'\n];\n\nconst downloadedImages = [];\n\nfor (const keyword of pexelsKeywords) {\n  if (downloadedImages.length >= 4) break;\n  try {\n    const pexelsUrl = 'https://api.pexels.com/v1/search?query=' +\n      encodeURIComponent(keyword) +\n      '&per_page=10&orientation=portrait';\n\n    const pexelsData = JSON.parse(execSync(\n      'curl -s -H \"Authorization: ' + pexelsKey + '\" \"' + pexelsUrl + '\"',\n      { timeout: 15000 }\n    ).toString());\n\n    const photos = pexelsData.photos || [];\n    for (const photo of photos) {\n      if (downloadedImages.length >= 4) break;\n      const imgUrl = photo.src && (photo.src.large || photo.src.medium);\n      if (!imgUrl) continue;\n\n      const dest = imagesDir + '/img' + (downloadedImages.length + 1) + '.jpg';\n      execSync('curl -L --max-time 25 -o \"' + dest + '\" \"' + imgUrl + '\"', { timeout: 30000 });\n      const size = fs.existsSync(dest) ? fs.statSync(dest).size : 0;\n      if (size > 30000) {\n        downloadedImages.push({ path: dest, source: 'pexels', query: keyword });\n      } else {\n        try { fs.unlinkSync(dest); } catch(e) {}\n      }\n    }\n  } catch(e) {}\n}\n\n// Create overlay mp4 for each image\nconst overlayFiles = [];\nfor (const img of downloadedImages) {\n  const imgPath = img.path;\n  const overlayPath = imgPath + '_overlay.mp4';\n  try {\n    execSync(\n      '\"' + ffmpegPath + '\" -y -loop 1 -i \"' + imgPath + '\" -t 5 ' +\n      '-vf \"scale=1000:750:force_original_aspect_ratio=decrease,pad=1000:750:(ow-iw)/2:(oh-ih)/2:black,format=yuv420p\" ' +\n      '-c:v libx264 -preset ultrafast -crf 24 -an \"' + overlayPath + '\"',\n      { timeout: 30000 }\n    );\n    if (fs.existsSync(overlayPath) && fs.statSync(overlayPath).size > 5000) {\n      overlayFiles.push(overlayPath);\n    }\n  } catch(e) {}\n}\n\n// Write image_timings.json\nconst estimatedDuration = 65;\nconst timings = downloadedImages.map((img, i) => {\n  const spacing = estimatedDuration / (downloadedImages.length + 1);\n  return {\n    path: img.path.replace(/\\\\/g, '/'),\n    overlay: (img.path + '_overlay.mp4').replace(/\\\\/g, '/'),\n    source: img.source,\n    start: Math.round(spacing * (i + 1)),\n    duration: 4\n  };\n});\n\nfs.writeFileSync(base + '/motivation/temp/image_timings.json', JSON.stringify(timings, null, 2));\n\nreturn [{\n  json: {\n    images_downloaded: downloadedImages.length,\n    overlay_files_created: overlayFiles.length,\n    keywords_used: pexelsKeywords,\n    image_search_status: downloadedImages.length > 0 ? 'done' : 'FAILED'\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        432,
+        64
+      ],
+      "id": "ba9d3d1e-6b05-446d-a8b3-c54e4b9b7b4a",
+      "name": "Image Search"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Generate Script",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript1": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript2": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read/Write Files from Disk": {
+      "main": [
+        [
+          {
+            "node": "Upload a video",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript3": {
+      "main": [
+        [
+          {
+            "node": "Read/Write Files from Disk",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Script": {
+      "main": [
+        [
+          {
+            "node": "Image Search",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Image Search": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "49371db3-96dc-45eb-b64b-a6f1de0ce331",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "584fbe000fef02cceef1f5278c69ef13aaa377a8ab1e51d2644d669bb5f4caea"
+  },
+  "id": "cbnnBXBI03ve6VJF",
+  "tags": []
+}
